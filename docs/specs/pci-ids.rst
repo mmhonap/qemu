@@ -100,6 +100,8 @@ PCI devices (other than virtio):
   PCI UFS device (``-device ufs``)
 1b36:0014
   PCI RISC-V IOMMU device
+1b36:0015
+  CXL Type-2 device (``-device cxl-type2``)
 
 All these devices are documented in :doc:`index`.
 
