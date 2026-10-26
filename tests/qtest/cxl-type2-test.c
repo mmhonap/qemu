@@ -140,10 +140,59 @@ static void test_firmware_decoder(void)
     qtest_quit(qts);
 }
 
+static void cxl_t2_ctrl2_write(QTestState *qts, uint16_t dvsec,
+                               uint16_t val)
+{
+    qtest_writew(qts, cxl_t2_cfg(dvsec + offsetof(CXLDVSECDevice, ctrl2)),
+                 val);
+}
+
+static void cxl_t2_assert_ctrl2(QTestState *qts, uint16_t dvsec,
+                                uint16_t ctrl2, uint16_t status2)
+{
+    uint64_t reg = cxl_t2_cfg(dvsec + offsetof(CXLDVSECDevice, ctrl2));
+
+    g_assert_cmphex(qtest_readw(qts, reg), ==, ctrl2);
+    reg = cxl_t2_cfg(dvsec + offsetof(CXLDVSECDevice, status2));
+    g_assert_cmphex(qtest_readw(qts, reg), ==, status2);
+}
+
+/* Cache write back and invalidate, through DVSEC Control2 and Status2 */
+static void test_cache_wbi(void)
+{
+    QTestState *qts = cxl_t2_init();
+    uint16_t dvsec = cxl_t2_find_ext_cap(qts, PCI_EXT_CAP_ID_DVSEC,
+                                         PCIE_CXL_DEVICE_DVSEC);
+
+    /* Undefined while caching is enabled; the device does nothing */
+    cxl_t2_ctrl2_write(qts, dvsec, CXL_DVSEC_CTRL2_INIT_CACHE_WBI);
+    cxl_t2_assert_ctrl2(qts, dvsec, 0, 0);
+
+    cxl_t2_ctrl2_write(qts, dvsec, CXL_DVSEC_CTRL2_DISABLE_CACHING);
+    cxl_t2_assert_ctrl2(qts, dvsec, CXL_DVSEC_CTRL2_DISABLE_CACHING, 0);
+    cxl_t2_ctrl2_write(qts, dvsec, CXL_DVSEC_CTRL2_DISABLE_CACHING |
+                       CXL_DVSEC_CTRL2_INIT_CACHE_WBI);
+    cxl_t2_assert_ctrl2(qts, dvsec, CXL_DVSEC_CTRL2_DISABLE_CACHING,
+                        CXL_DVSEC_STATUS2_CACHE_INV);
+
+    /* Cache Invalid reads as 0 once caching is enabled again */
+    cxl_t2_ctrl2_write(qts, dvsec, 0);
+    cxl_t2_assert_ctrl2(qts, dvsec, 0, 0);
+
+    cxl_t2_ctrl2_write(qts, dvsec, CXL_DVSEC_CTRL2_DISABLE_CACHING);
+    cxl_t2_ctrl2_write(qts, dvsec, CXL_DVSEC_CTRL2_DISABLE_CACHING |
+                       CXL_DVSEC_CTRL2_INIT_CACHE_WBI);
+    cxl_test_system_reset(qts);
+    cxl_t2_configure(qts);
+    cxl_t2_assert_ctrl2(qts, dvsec, 0, 0);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/pci/cxl/type2/identity", test_identity);
     qtest_add_func("/pci/cxl/type2/firmware-decoder", test_firmware_decoder);
+    qtest_add_func("/pci/cxl/type2/cache-wbi", test_cache_wbi);
     return g_test_run();
 }
