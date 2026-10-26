@@ -188,11 +188,98 @@ static void test_cache_wbi(void)
     qtest_quit(qts);
 }
 
+static uint64_t cxl_t2_dvsec_reg(uint16_t dvsec, size_t reg)
+{
+    return cxl_t2_cfg(dvsec + reg);
+}
+
+/* Enable CXL.cache and CXL.mem and commit decoder 0, as host software does */
+static void cxl_t2_restore(QTestState *qts, uint16_t dvsec, uint64_t fmw_base)
+{
+    qtest_writew(qts, cxl_t2_dvsec_reg(dvsec, offsetof(CXLDVSECDevice, ctrl)),
+                 CXL_DVSEC_CTRL_CACHE_EN | CXL_DVSEC_CTRL_IO_EN |
+                 CXL_DVSEC_CTRL_MEM_EN);
+    cxl_test_program_hdm(qts, cxl_t2_cm(), fmw_base, 0, true);
+}
+
+/* The locked decoder and its mapping survive; DVSEC fields reset */
+static void test_cxl_reset(void)
+{
+    QTestState *qts = cxl_t2_init();
+    uint16_t dvsec = cxl_t2_find_ext_cap(qts, PCI_EXT_CAP_ID_DVSEC,
+                                         PCIE_CXL_DEVICE_DVSEC);
+    uint64_t fmw_base = cxl_test_fmw_base(qts);
+    uint64_t range1_base_hi = cxl_t2_dvsec_reg(dvsec,
+                                               offsetof(CXLDVSECDevice,
+                                                        range1_base_hi));
+
+    qtest_writel(qts, fmw_base, 0x12345678);
+    qtest_writel(qts, range1_base_hi, 1);
+    /* Start the reset with Cache Invalid set */
+    cxl_t2_ctrl2_write(qts, dvsec, CXL_DVSEC_CTRL2_DISABLE_CACHING);
+    cxl_t2_ctrl2_write(qts, dvsec, CXL_DVSEC_CTRL2_DISABLE_CACHING |
+                       CXL_DVSEC_CTRL2_INIT_CACHE_WBI);
+    cxl_t2_ctrl2_write(qts, dvsec, CXL_DVSEC_CTRL2_DISABLE_CACHING |
+                       CXL_DVSEC_CTRL2_INIT_CXL_RST);
+
+    cxl_t2_assert_ctrl2(qts, dvsec, 0, CXL_DVSEC_STATUS2_RST_DONE);
+    g_assert_cmphex(qtest_readl(qts, cxl_t2_cm() +
+                                A_CXL_HDM_DECODER_GLOBAL_CONTROL), ==, 0);
+    cxl_t2_assert_firmware_decoder(qts);
+    g_assert_cmphex(qtest_readl(qts, range1_base_hi), ==, 0);
+    g_assert_cmphex(qtest_readw(qts, cxl_t2_dvsec_reg(dvsec,
+                                    offsetof(CXLDVSECDevice, ctrl))), ==,
+                    CXL_DVSEC_CTRL_IO_EN);
+
+    /* Without Mem Clr Enable the memory is kept */
+    cxl_t2_restore(qts, dvsec, fmw_base);
+    cxl_t2_assert_firmware_decoder(qts);
+    g_assert_cmphex(qtest_readl(qts, fmw_base), ==, 0x12345678);
+    qtest_quit(qts);
+}
+
+/* CONFIG_LOCK makes DVSEC fields read only, across a CXL Reset */
+static void test_cxl_reset_config_lock(void)
+{
+    QTestState *qts = cxl_t2_init();
+    uint16_t dvsec = cxl_t2_find_ext_cap(qts, PCI_EXT_CAP_ID_DVSEC,
+                                         PCIE_CXL_DEVICE_DVSEC);
+    uint64_t ctrl = cxl_t2_dvsec_reg(dvsec, offsetof(CXLDVSECDevice, ctrl));
+    uint64_t lock = cxl_t2_dvsec_reg(dvsec, offsetof(CXLDVSECDevice, lock));
+    uint64_t range1_base_hi = cxl_t2_dvsec_reg(dvsec,
+                                               offsetof(CXLDVSECDevice,
+                                                        range1_base_hi));
+
+    qtest_writel(qts, range1_base_hi, 1);
+    qtest_writew(qts, lock, CXL_DVSEC_LOCK_CONFIG_LOCK);
+    qtest_writel(qts, range1_base_hi, 2);
+    qtest_writew(qts, ctrl, CXL_DVSEC_CTRL_IO_EN);
+    qtest_writew(qts, lock, 0);
+    /* A one byte write starts the reset too */
+    qtest_writeb(qts, cxl_t2_dvsec_reg(dvsec, offsetof(CXLDVSECDevice, ctrl2)),
+                 CXL_DVSEC_CTRL2_INIT_CXL_RST);
+    cxl_t2_assert_ctrl2(qts, dvsec, 0, CXL_DVSEC_STATUS2_RST_DONE);
+    g_assert_cmphex(qtest_readw(qts, ctrl), ==, CXL_DVSEC_CTRL_CACHE_EN |
+                    CXL_DVSEC_CTRL_IO_EN | CXL_DVSEC_CTRL_MEM_EN);
+    g_assert_cmphex(qtest_readw(qts, lock), ==, CXL_DVSEC_LOCK_CONFIG_LOCK);
+    g_assert_cmphex(qtest_readl(qts, range1_base_hi), ==, 1);
+
+    cxl_test_system_reset(qts);
+    cxl_t2_configure(qts);
+    g_assert_cmphex(qtest_readw(qts, lock), ==, 0);
+    cxl_t2_assert_ctrl2(qts, dvsec, 0, 0);
+    cxl_t2_assert_firmware_decoder(qts);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/pci/cxl/type2/identity", test_identity);
     qtest_add_func("/pci/cxl/type2/firmware-decoder", test_firmware_decoder);
     qtest_add_func("/pci/cxl/type2/cache-wbi", test_cache_wbi);
+    qtest_add_func("/pci/cxl/type2/cxl-reset", test_cxl_reset);
+    qtest_add_func("/pci/cxl/type2/cxl-reset-config-lock",
+                   test_cxl_reset_config_lock);
     return g_test_run();
 }

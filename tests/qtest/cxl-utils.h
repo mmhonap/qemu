@@ -27,6 +27,8 @@ uint16_t cxl_test_find_ext_cap(QTestState *qts, unsigned int bus,
                                unsigned int devfn, uint16_t id,
                                uint16_t dvsec);
 uint64_t cxl_test_fmw_base(QTestState *qts);
+void cxl_test_program_hdm(QTestState *qts, uint64_t cm, uint64_t base,
+                          uint8_t target, bool lock);
 bool cxl_test_direct_map_of(QTestState *qts, const char *backend);
 
 #endif

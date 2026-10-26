@@ -7,6 +7,7 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "hw/pci/pci_regs.h"
+#include "hw/cxl/cxl_component.h"
 #include "cxl-utils.h"
 
 /* virt high ECAM and the start of its PCIe MMIO window */
@@ -116,6 +117,22 @@ uint64_t cxl_test_fmw_base(QTestState *qts)
     }
     g_assert_cmpint(sscanf(line, " %" SCNx64 "-", &base), ==, 1);
     return base;
+}
+
+/* Commit decoder 0 of the component registers at @cm */
+void cxl_test_program_hdm(QTestState *qts, uint64_t cm, uint64_t base,
+                          uint8_t target, bool lock)
+{
+    qtest_writel(qts, cm + A_CXL_HDM_DECODER_GLOBAL_CONTROL,
+                 R_CXL_HDM_DECODER_GLOBAL_CONTROL_HDM_DECODER_ENABLE_MASK);
+    qtest_writel(qts, cm + A_CXL_HDM_DECODER0_BASE_LO, base);
+    qtest_writel(qts, cm + A_CXL_HDM_DECODER0_BASE_HI, base >> 32);
+    qtest_writel(qts, cm + A_CXL_HDM_DECODER0_SIZE_LO, CXL_TEST_MEM_SIZE);
+    qtest_writel(qts, cm + A_CXL_HDM_DECODER0_SIZE_HI, 0);
+    qtest_writel(qts, cm + A_CXL_HDM_DECODER0_TARGET_LIST_LO, target);
+    qtest_writel(qts, cm + A_CXL_HDM_DECODER0_CTRL,
+                 R_CXL_HDM_DECODER0_CTRL_COMMIT_MASK |
+                 (lock ? R_CXL_HDM_DECODER0_CTRL_LOCK_ON_COMMIT_MASK : 0));
 }
 
 /* Whether "info mtree" shows the decoder 0 direct mapping of @backend */
