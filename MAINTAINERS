@@ -3384,6 +3384,7 @@ F: hw/mem/cxl_type2*.c
 F: hw/mem/cxl_type3.c
 F: include/hw/cxl/
 F: qapi/cxl.json
+F: tests/qtest/cxl-*
 
 Dirty Bitmaps
 M: Eric Blake <eblake@redhat.com>
