@@ -1,0 +1,98 @@
+/*
+ * QTest testcase for the CXL Type-2 device
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/units.h"
+#include "libqtest.h"
+#include "hw/cxl/cxl.h"
+#include "cxl-utils.h"
+
+/* cxl-type2 on bus 53, below the only root port of a pxb-cxl */
+#define CXL_T2_CMD \
+    "-device pxb-cxl,id=cxl.0,bus=pcie.0,bus_nr=52 " \
+    "-device cxl-rp,id=rp0,bus=cxl.0,addr=0.0,chassis=0,slot=0,port=4 " \
+    "-object memory-backend-ram,id=cxl-mem0,size=256M " \
+    "-device cxl-type2,id=t2,bus=rp0,volatile-memdev=cxl-mem0 " \
+    "-M cxl-fmw.0.targets.0=cxl.0,cxl-fmw.0.size=256M"
+
+#define CXL_T2_BUS 53
+
+static uint64_t cxl_t2_cfg(unsigned int offset)
+{
+    return cxl_test_cfg(CXL_T2_BUS, 0, offset);
+}
+
+/* Route bus 53 and the MMIO range below the root port, map BAR0 */
+static void cxl_t2_configure(QTestState *qts)
+{
+    uint64_t base = cxl_test_mmio_base();
+
+    cxl_test_configure_bridge(qts, 52, 0, CXL_T2_BUS, CXL_T2_BUS, base, MiB);
+    cxl_test_configure_bar(qts, CXL_T2_BUS, 0, base);
+}
+
+static QTestState *cxl_t2_init(void)
+{
+    QTestState *qts = cxl_test_init(CXL_T2_CMD);
+
+    cxl_t2_configure(qts);
+    return qts;
+}
+
+static uint16_t cxl_t2_find_ext_cap(QTestState *qts, uint16_t id,
+                                    uint16_t dvsec)
+{
+    return cxl_test_find_ext_cap(qts, CXL_T2_BUS, 0, id, dvsec);
+}
+
+static uint32_t cxl_t2_dvsec_readl(QTestState *qts, uint16_t dvsec,
+                                   size_t reg)
+{
+    return qtest_readl(qts, cxl_t2_cfg(cxl_t2_find_ext_cap(qts,
+                                       PCI_EXT_CAP_ID_DVSEC, dvsec) + reg));
+}
+
+static void test_identity(void)
+{
+    QTestState *qts = cxl_t2_init();
+    uint32_t cap = cxl_t2_dvsec_readl(qts, PCIE_CXL_DEVICE_DVSEC,
+                                      offsetof(CXLDVSECDevice, cap));
+    uint32_t reg0 = cxl_t2_dvsec_readl(qts, REG_LOC_DVSEC,
+                                       offsetof(CXLDVSECRegisterLocator,
+                                                reg0_base_lo));
+    uint32_t flexbus = cxl_t2_dvsec_readl(qts, PCIE_FLEXBUS_PORT_DVSEC,
+                                          offsetof(CXLDVSECPortFlexBus, cap));
+    uint32_t flexbus_status = cxl_t2_dvsec_readl(qts, PCIE_FLEXBUS_PORT_DVSEC,
+                                                 offsetof(CXLDVSECPortFlexBus,
+                                                          status));
+
+    g_assert_cmphex(qtest_readl(qts, cxl_t2_cfg(PCI_VENDOR_ID)), ==,
+                    PCI_DEVICE_ID_REDHAT_CXL_TYPE2 << 16 |
+                    PCI_VENDOR_ID_REDHAT);
+    g_assert_cmphex(qtest_readl(qts, cxl_t2_cfg(PCI_CLASS_REVISION)) >> 8, ==,
+                    PCI_CLASS_ACCELERATOR_PROCESSING << 8);
+    /* cap is followed by ctrl, which firmware set at reset */
+    g_assert_cmphex(cap & 0xffff, ==,
+                    CXL_DVSEC_CAP_CACHE | CXL_DVSEC_CAP_IO |
+                    CXL_DVSEC_CAP_MEM | CXL_DVSEC_CAP_MEM_HWINIT |
+                    1 << CXL_DVSEC_CAP_HDM_COUNT_SHIFT |
+                    CXL_DVSEC_CAP_CACHE_WBI | CXL_DVSEC_CAP_RST |
+                    CXL_DVSEC_CAP_RST_MEM_CLR);
+    g_assert_cmphex(cap >> 16, ==, CXL_DVSEC_CTRL_CACHE_EN |
+                    CXL_DVSEC_CTRL_IO_EN | CXL_DVSEC_CTRL_MEM_EN);
+    g_assert_cmphex(reg0, ==, RBI_COMPONENT_REG | CXL_COMPONENT_REG_BAR_IDX);
+    /* Flex Bus: CXL.cache, CXL.io and CXL.mem, capable and enabled */
+    g_assert_cmphex(flexbus & 0x7, ==, 0x7);
+    g_assert_cmphex(flexbus_status & 0x7, ==, 0x7);
+    qtest_quit(qts);
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+    qtest_add_func("/pci/cxl/type2/identity", test_identity);
+    return g_test_run();
+}
