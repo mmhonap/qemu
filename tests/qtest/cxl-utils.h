@@ -9,6 +9,9 @@
 
 #include "libqtest.h"
 
+/* Size of each HDM decoder the tests commit */
+#define CXL_TEST_MEM_SIZE UINT64_C(0x10000000)
+
 QTestState *cxl_test_init(const char *devices);
 void cxl_test_system_reset(QTestState *qts);
 uint64_t cxl_test_cfg(unsigned int bus, unsigned int devfn,
@@ -23,5 +26,7 @@ void cxl_test_configure_bar(QTestState *qts, unsigned int bus,
 uint16_t cxl_test_find_ext_cap(QTestState *qts, unsigned int bus,
                                unsigned int devfn, uint16_t id,
                                uint16_t dvsec);
+uint64_t cxl_test_fmw_base(QTestState *qts);
+bool cxl_test_direct_map_of(QTestState *qts, const char *backend);
 
 #endif

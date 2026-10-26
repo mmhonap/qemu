@@ -90,9 +90,60 @@ static void test_identity(void)
     qtest_quit(qts);
 }
 
+static uint64_t cxl_t2_cm(void)
+{
+    return cxl_test_mmio_base() + CXL2_COMPONENT_IO_REGION_SIZE;
+}
+
+/* Decoder 0 committed by firmware at the window base, and locked */
+static void cxl_t2_assert_firmware_decoder(QTestState *qts)
+{
+    uint64_t fmw_base = cxl_test_fmw_base(qts);
+    uint32_t ctrl = qtest_readl(qts, cxl_t2_cm() + A_CXL_HDM_DECODER0_CTRL);
+
+    g_assert_cmpuint(FIELD_EX32(ctrl, CXL_HDM_DECODER0_CTRL, COMMITTED), ==,
+                     1);
+    g_assert_cmpuint(FIELD_EX32(ctrl, CXL_HDM_DECODER0_CTRL, LOCK_ON_COMMIT),
+                     ==, 1);
+    g_assert_cmphex(qtest_readl(qts, cxl_t2_cm() +
+                                A_CXL_HDM_DECODER0_BASE_LO), ==,
+                    fmw_base & 0xf0000000);
+    g_assert_cmphex(qtest_readl(qts, cxl_t2_cm() +
+                                A_CXL_HDM_DECODER0_BASE_HI), ==,
+                    fmw_base >> 32);
+    g_assert_cmphex(qtest_readl(qts, cxl_t2_cm() +
+                                A_CXL_HDM_DECODER0_SIZE_LO), ==,
+                    CXL_TEST_MEM_SIZE);
+    g_assert(cxl_test_direct_map_of(qts, "cxl-mem0"));
+}
+
+/* Firmware commits and locks decoder 0, again after a system reset */
+static void test_firmware_decoder(void)
+{
+    QTestState *qts = cxl_t2_init();
+    uint64_t fmw_base = cxl_test_fmw_base(qts);
+
+    cxl_t2_assert_firmware_decoder(qts);
+    qtest_writel(qts, fmw_base + CXL_TEST_MEM_SIZE - 4, 0x5a5a5a5a);
+    g_assert_cmphex(qtest_readl(qts, fmw_base + CXL_TEST_MEM_SIZE - 4), ==,
+                    0x5a5a5a5a);
+
+    qtest_writel(qts, cxl_t2_cm() + A_CXL_HDM_DECODER0_CTRL, 0);
+    qtest_writel(qts, cxl_t2_cm() + A_CXL_HDM_DECODER0_BASE_LO, ~fmw_base);
+    qtest_writel(qts, cxl_t2_cm() + A_CXL_HDM_DECODER0_BASE_HI,
+                 ~(fmw_base >> 32));
+    cxl_t2_assert_firmware_decoder(qts);
+
+    cxl_test_system_reset(qts);
+    cxl_t2_configure(qts);
+    cxl_t2_assert_firmware_decoder(qts);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/pci/cxl/type2/identity", test_identity);
+    qtest_add_func("/pci/cxl/type2/firmware-decoder", test_firmware_decoder);
     return g_test_run();
 }

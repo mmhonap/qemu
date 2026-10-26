@@ -102,3 +102,28 @@ uint16_t cxl_test_find_ext_cap(QTestState *qts, unsigned int bus,
     }
     g_assert_not_reached();
 }
+
+/* The base of the first fixed memory window */
+uint64_t cxl_test_fmw_base(QTestState *qts)
+{
+    g_autofree char *mtree = qtest_hmp(qts, "info mtree");
+    char *line = strstr(mtree, ": cxl-fixed-memory-region");
+    uint64_t base;
+
+    g_assert(line);
+    while (line > mtree && line[-1] != '\n') {
+        line--;
+    }
+    g_assert_cmpint(sscanf(line, " %" SCNx64 "-", &base), ==, 1);
+    return base;
+}
+
+/* Whether "info mtree" shows the decoder 0 direct mapping of @backend */
+bool cxl_test_direct_map_of(QTestState *qts, const char *backend)
+{
+    g_autofree char *mtree = qtest_hmp(qts, "info mtree");
+    g_autofree char *alias = g_strdup_printf("cxl-direct-mapping-alias-0 @%s ",
+                                             backend);
+
+    return strstr(mtree, alias);
+}
