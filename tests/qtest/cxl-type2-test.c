@@ -272,6 +272,77 @@ static void test_cxl_reset_config_lock(void)
     qtest_quit(qts);
 }
 
+/* Mem Clr Enable with Initiate CXL Reset zeroes the whole memory */
+static void cxl_t2_check_mem_clear(QTestState *qts)
+{
+    uint16_t dvsec = cxl_t2_find_ext_cap(qts, PCI_EXT_CAP_ID_DVSEC,
+                                         PCIE_CXL_DEVICE_DVSEC);
+    uint64_t fmw_base = cxl_test_fmw_base(qts);
+    uint64_t addr[] = { 0, CXL_TEST_MEM_SIZE / 2, CXL_TEST_MEM_SIZE - 4 };
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(addr); i++) {
+        qtest_writel(qts, fmw_base + addr[i], 0xa5a5a5a5);
+        g_assert_cmphex(qtest_readl(qts, fmw_base + addr[i]), ==,
+                        0xa5a5a5a5);
+    }
+    /* Mem Clr Enable alone starts nothing */
+    cxl_t2_ctrl2_write(qts, dvsec, CXL_DVSEC_CTRL2_RST_MEM_CLR_EN);
+    cxl_t2_assert_ctrl2(qts, dvsec, CXL_DVSEC_CTRL2_RST_MEM_CLR_EN, 0);
+
+    cxl_t2_ctrl2_write(qts, dvsec, CXL_DVSEC_CTRL2_RST_MEM_CLR_EN |
+                       CXL_DVSEC_CTRL2_INIT_CXL_RST);
+    cxl_t2_assert_ctrl2(qts, dvsec, 0, CXL_DVSEC_STATUS2_RST_DONE);
+    cxl_t2_restore(qts, dvsec, fmw_base);
+    cxl_t2_assert_firmware_decoder(qts);
+    for (i = 0; i < ARRAY_SIZE(addr); i++) {
+        g_assert_cmphex(qtest_readl(qts, fmw_base + addr[i]), ==, 0);
+    }
+}
+
+static void test_cxl_reset_mem_clear(void)
+{
+    QTestState *qts = cxl_t2_init();
+
+    cxl_t2_check_mem_clear(qts);
+    qtest_quit(qts);
+}
+
+#ifdef CONFIG_POSIX
+#define CXL_T2_PRIVATE_FILE_CMD \
+    "-device pxb-cxl,id=cxl.0,bus=pcie.0,bus_nr=52 " \
+    "-device cxl-rp,id=rp0,bus=cxl.0,addr=0.0,chassis=0,slot=0,port=4 " \
+    "-object memory-backend-file,id=cxl-mem0,size=256M,share=off," \
+    "mem-path=%s " \
+    "-device cxl-type2,id=t2,bus=rp0,volatile-memdev=cxl-mem0 " \
+    "-M cxl-fmw.0.targets.0=cxl.0,cxl-fmw.0.size=256M"
+
+/* The clear of a private file mapping leaves the file as it was */
+static void test_cxl_reset_mem_clear_private_file(void)
+{
+    g_autofree char *path = NULL;
+    g_autofree char *cmd = NULL;
+    int fd = g_file_open_tmp("cxl-type2-test-XXXXXX", &path, NULL);
+    uint32_t val = 0x5a5a5a5a;
+    QTestState *qts;
+
+    g_assert(fd >= 0);
+    g_assert_cmpint(ftruncate(fd, CXL_TEST_MEM_SIZE), ==, 0);
+    g_assert_cmpint(pwrite(fd, &val, sizeof(val), 0), ==, sizeof(val));
+    cmd = g_strdup_printf(CXL_T2_PRIVATE_FILE_CMD, path);
+    qts = cxl_test_init(cmd);
+    cxl_t2_configure(qts);
+    g_assert_cmphex(qtest_readl(qts, cxl_test_fmw_base(qts)), ==, val);
+
+    cxl_t2_check_mem_clear(qts);
+    qtest_quit(qts);
+    g_assert_cmpint(pread(fd, &val, sizeof(val), 0), ==, sizeof(val));
+    g_assert_cmphex(val, ==, 0x5a5a5a5a);
+    close(fd);
+    unlink(path);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -281,5 +352,11 @@ int main(int argc, char **argv)
     qtest_add_func("/pci/cxl/type2/cxl-reset", test_cxl_reset);
     qtest_add_func("/pci/cxl/type2/cxl-reset-config-lock",
                    test_cxl_reset_config_lock);
+    qtest_add_func("/pci/cxl/type2/cxl-reset-mem-clear",
+                   test_cxl_reset_mem_clear);
+#ifdef CONFIG_POSIX
+    qtest_add_func("/pci/cxl/type2/cxl-reset-mem-clear-private-file",
+                   test_cxl_reset_mem_clear_private_file);
+#endif
     return g_test_run();
 }
